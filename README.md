@@ -6,8 +6,8 @@ Supports two ready-to-use runtime profiles (ideal for maintaining a main GPU/Col
 
 | Profile | Where Detection Runs | Model Format | Best For |
 | --- | --- | --- | --- |
-| **`normal`** *(default)* | Local CUDA GPU if available, **or** optional Google Colab T4 API URL (`colab/yolo_server.py`) | PyTorch FP16/FP32 (`yolo26s.pt`) | Machines with NVIDIA GPU or free/Pro Colab T4 |
-| **`cpu`** | 100% local CPU | Auto-exported cached ONNX Runtime (`storage/models/yolo26s.onnx`) | Laptops without GPU (e.g., AMD Ryzen 7 5800U) |
+| **`normal`** *(default)* | Local CUDA GPU if available, **or** optional Google Colab T4 API URL (`colab/yolo_server.py`) | PyTorch FP16/FP32 (`yolo26s.pt`) | 
+| **`cpu`** | 100% local CPU | Auto-exported cached ONNX Runtime (`storage/models/yolo26s.onnx`) | 
 
 ## Repository Layout
 
