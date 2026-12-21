@@ -616,7 +616,7 @@ class Yolo26Detector(BaseDetector):
         vocabulary: Optional[Sequence[str]] = None,
         text_encoder: Optional[Callable[[str], np.ndarray]] = None,
         use_onnx: bool = False,
-        models_dir: str = "storage/models",
+        models_dir: str = "models",
     ) -> None:
         from ultralytics import YOLO  # type: ignore[import-not-found]
 
@@ -892,7 +892,7 @@ def build_detector(
             vocabulary=vocabulary,
             text_encoder=text_encoder,
             use_onnx=bool(getattr(cfg, "yolo_use_onnx", False)),
-            models_dir=str(getattr(cfg, "models_dir", "storage/models")),
+            models_dir=str(getattr(cfg, "models_dir", "models")),
         )
     if backend == "colab":
         return ColabDeticClient(

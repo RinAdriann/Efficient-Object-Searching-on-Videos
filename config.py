@@ -15,7 +15,7 @@ class PipelineConfig:
     storage_dir: str = "storage"
     index_dir: str = "storage/indexes"
     thumbnails_dir: str = "storage/thumbnails"
-    models_dir: str = "storage/models"
+    models_dir: str = "models"
 
     # Ingestion (Ch. 3.3.2)
     decoder_backend: str = "auto"  # "auto" | "opencv" | "decord"
