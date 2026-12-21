@@ -1,0 +1,15 @@
+opencv-python>=4.9.0
+numpy>=1.26.0,<2.0
+Pillow>=10.0.0
+faiss-cpu>=1.8.0
+open-clip-torch>=2.24.0
+ultralytics>=8.4.0
+onnx>=1.16.0,<1.19
+onnxruntime>=1.18.0
+protobuf>=3.20,<6
+requests>=2.32.0
+streamlit>=1.38.0
+pandas>=2.2.0
+
+# Optional: multi-threaded alternative video decoder
+# decord>=0.6.0

@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE & tooling
+.vscode/
+.idea/
+.github/modernize/
+.DS_Store
+Thumbs.db
+
+# Generated runtime data, caches, and local indexes
+outputs/
+storage/
+
+# Unrelated files for product
+tests/
+evaluation/
+
+# Video files & datasets
+*.mp4
+*.avi
+*.mpg
+*.mpeg
+*.mov
+*.mkv
+
+# Model weights & binary index artifacts
+*.pth
+*.pt
+*.onnx
+*.bin
+*.mmap
+*.index
+*.pkl
