@@ -37,7 +37,6 @@ evaluation/
 # Model weights & binary index artifacts
 *.pth
 *.pt
-*.onnx
 *.bin
 *.mmap
 *.index

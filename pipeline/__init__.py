@@ -31,7 +31,12 @@ from pipeline.retriever import (
     load_retriever,
 )
 from pipeline.temporal import FrameDetections, TemporalInterval, build_temporal_intervals
-from pipeline.visualizer import get_annotated_frame, get_category_color_bgr, get_category_color_hex
+from pipeline.visualizer import (
+    get_annotated_frame,
+    get_category_color_bgr,
+    get_category_color_hex,
+    render_annotated_video,
+)
 
 __all__ = [
     "BaseDetector",
@@ -65,6 +70,7 @@ __all__ = [
     "get_category_color_bgr",
     "get_category_color_hex",
     "load_retriever",
+    "render_annotated_video",
     "set_index_nprobe",
     "stream_keyframe_batches",
 ]

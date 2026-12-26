@@ -1,8 +1,8 @@
 from dataclasses import asdict, dataclass
 import gc
 import json
+import logging
 from pathlib import Path
-import pickle
 from typing import Any, Dict, Optional, Sequence
 
 import faiss
@@ -11,6 +11,9 @@ import numpy as np
 from config import PipelineConfig
 from pipeline.ingest import IngestStats
 from pipeline.temporal import TemporalInterval
+from pipeline.utils import l2_normalize
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -35,14 +38,14 @@ def close_memmap(mm: Optional[np.memmap]) -> None:
     try:
         if getattr(mm, "mode", "r") != "r":
             mm.flush()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("memmap flush skipped: %s", exc)
     raw_mmap = getattr(mm, "_mmap", None)
     if raw_mmap is not None:
         try:
             raw_mmap.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("memmap close skipped: %s", exc)
     del mm
     gc.collect()
 
@@ -56,8 +59,8 @@ def set_index_nprobe(index: Any, nprobe: int) -> None:
     if isinstance(index, faiss.IndexPreTransform):
         try:
             faiss.ParameterSpace().set_index_parameter(index, "nprobe", probe)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Unable to set nprobe=%d on IndexPreTransform: %s", probe, exc)
 
 
 def _write_embeddings_mmap(
@@ -84,6 +87,15 @@ def _write_embeddings_mmap(
         close_memmap(mm)
 
 
+def _pick_pq_m(embed_dim: int, requested_m: int) -> int:
+    """Return the largest divisor of embed_dim that is <= requested_m."""
+    cap = max(1, min(embed_dim, int(requested_m)))
+    for m in range(cap, 0, -1):
+        if embed_dim % m == 0:
+            return m
+    return 1
+
+
 def _normalize_matrix(
     intervals: Sequence[TemporalInterval],
     embed_dim: int,
@@ -91,19 +103,7 @@ def _normalize_matrix(
     if not intervals:
         return np.zeros((0, embed_dim), dtype=np.float32)
 
-    rows = []
-    for iv in intervals:
-        vec = np.asarray(iv.embedding, dtype=np.float32).reshape(-1)
-        if vec.size < embed_dim:
-            padded = np.zeros(embed_dim, dtype=np.float32)
-            padded[: vec.size] = vec
-            vec = padded
-        elif vec.size > embed_dim:
-            vec = vec[:embed_dim]
-        norm = float(np.linalg.norm(vec))
-        if norm > 0.0:
-            vec = vec / norm
-        rows.append(vec)
+    rows = [l2_normalize(iv.embedding, embed_dim) for iv in intervals]
     return np.ascontiguousarray(np.vstack(rows), dtype=np.float32)
 
 
@@ -115,15 +115,9 @@ def _build_faiss_index(
     embed_dim = int(cfg.embed_dim)
     num_vectors = int(vectors.shape[0])
     nlist = int(cfg.nlist)
-    pq_m = int(cfg.pq_m)
+    pq_m = _pick_pq_m(embed_dim, int(cfg.pq_m))
     pq_nbits = int(cfg.pq_nbits)
     nprobe = int(cfg.nprobe)
-
-    # Faiss recommends >=39 training vectors per IVF centroid to avoid under-training warnings.
-    effective_nlist = max(1, min(nlist, num_vectors // 39)) if num_vectors >= 39 else 1
-    effective_nprobe = max(1, min(nprobe, effective_nlist))
-    min_ivf = max(4 * effective_nlist, int(cfg.flat_fallback_min))
-    min_ivfpq = max(min_ivf, 1 << pq_nbits)
 
     mode = str(getattr(cfg, "index_mode", "auto")).strip().lower()
     if not cfg.use_ivfpq or mode == "flat":
@@ -132,15 +126,43 @@ def _build_faiss_index(
             index.add(vectors)
         return index, "IndexFlatIP"
 
+    # Scale nlist with sqrt(N) in auto mode while keeping >=39 training vectors per centroid.
+    if mode == "auto" and num_vectors > 0:
+        target_nlist = max(nlist, int(round(np.sqrt(float(num_vectors)))))
+    else:
+        target_nlist = nlist
+    effective_nlist = max(1, min(target_nlist, num_vectors // 39)) if num_vectors >= 39 else 1
+
+    if mode == "auto":
+        effective_nprobe = max(1, min(max(nprobe, effective_nlist // 4), effective_nlist))
+    else:
+        effective_nprobe = max(1, min(nprobe, effective_nlist))
+
+    min_ivf = max(4 * effective_nlist, int(cfg.flat_fallback_min))
+    min_pq_recommended = 39 * (1 << pq_nbits)
+    min_ivfpq = max(min_ivf, 1 << pq_nbits)
+
     if mode == "auto":
         if num_vectors < min_ivf:
             resolved = "flat"
-        elif num_vectors < 10000:
+        elif num_vectors < max(10000, min_pq_recommended):
             resolved = "ivf_sq8"
         else:
             resolved = "opq_ivfpq"
     else:
         resolved = mode
+
+    effective_pq_nbits = pq_nbits
+    if resolved in ("opq_ivfpq", "ivfpq") and num_vectors < min_pq_recommended:
+        effective_pq_nbits = min(pq_nbits, 4)
+        min_eff_pq = 39 * (1 << effective_pq_nbits)
+        if num_vectors < min_eff_pq:
+            logger.warning(
+                "PQ training set (%d vectors) is below Faiss guideline of %d points for nbits=%d.",
+                num_vectors,
+                min_eff_pq,
+                effective_pq_nbits,
+            )
 
     if resolved == "opq_ivfpq" and num_vectors >= min_ivfpq:
         # Keep OPQ output dimension < num_vectors to avoid rank-deficient SVD crashes in OpenBLAS on Windows.
@@ -148,7 +170,7 @@ def _build_faiss_index(
             opq_dim = embed_dim
         else:
             opq_dim = max(pq_m, (min(embed_dim, 64) // pq_m) * pq_m)
-        spec = f"OPQ{pq_m}_{opq_dim},IVF{effective_nlist},PQ{pq_m}"
+        spec = f"OPQ{pq_m}_{opq_dim},IVF{effective_nlist},PQ{pq_m}x{effective_pq_nbits}"
         index = faiss.index_factory(embed_dim, spec, faiss.METRIC_INNER_PRODUCT)
         index.train(vectors)
         index.add(vectors)
@@ -162,7 +184,7 @@ def _build_faiss_index(
             embed_dim,
             effective_nlist,
             pq_m,
-            pq_nbits,
+            effective_pq_nbits,
             faiss.METRIC_INNER_PRODUCT,
         )
         index.train(vectors)
@@ -226,10 +248,10 @@ def build_and_save_index(
     faiss_index_path = target_dir / "faiss.index"
     faiss.write_index(index, str(faiss_index_path))
 
-    metadata: Dict[int, Dict[str, Any]] = {}
-    for fallback_id, iv in enumerate(intervals):
-        vec_id = int(iv.vec_id) if iv.vec_id is not None else fallback_id
-        metadata[vec_id] = {
+    # Assign sequential 0..N-1 metadata keys matching Faiss insertion order.
+    metadata: Dict[str, Dict[str, Any]] = {}
+    for row_id, iv in enumerate(intervals):
+        metadata[str(row_id)] = {
             "v_id": iv.v_id,
             "class_label": iv.class_label,
             "t_start": float(iv.t_start),
@@ -237,15 +259,28 @@ def build_and_save_index(
             "duration": float(iv.duration),
             "s": float(iv.s),
             "p_thumb": str(iv.p_thumb),
+            "hit_count": int(iv.hit_count),
+            "peak_frame_idx": int(iv.peak_frame_idx),
+            "peak_score": float(iv.peak_score),
         }
 
-    metadata_path = target_dir / "metadata.pkl"
-    with open(metadata_path, "wb") as f:
-        pickle.dump(metadata, f, protocol=pickle.HIGHEST_PROTOCOL)
+    metadata_path = target_dir / "metadata.json"
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f)
 
-    dets_path = target_dir / "detections_by_frame.pkl"
-    with open(dets_path, "wb") as f:
-        pickle.dump(dict(detections_by_frame), f, protocol=pickle.HIGHEST_PROTOCOL)
+    serializable_dets: Dict[str, list] = {}
+    for frame_k, dets in detections_by_frame.items():
+        serializable_dets[str(int(frame_k))] = [
+            {
+                "class_label": str(d.get("class_label", "")),
+                "bbox": [int(v) for v in d.get("bbox", (0, 0, 0, 0))[:4]],
+                "score": float(d.get("score", 0.0)),
+            }
+            for d in dets
+        ]
+    dets_path = target_dir / "detections_by_frame.json"
+    with open(dets_path, "w", encoding="utf-8") as f:
+        json.dump(serializable_dets, f)
 
     stats_payload = asdict(ingest_stats)
     stats_payload.update(
